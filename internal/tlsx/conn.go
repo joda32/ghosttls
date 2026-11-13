@@ -1,10 +1,12 @@
 package tlsx
 
 import (
+	"bufio"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"time"
 )
 
@@ -35,6 +37,43 @@ func dial(addr string, timeout time.Duration) (*conn, error) {
 		return nil, err
 	}
 	return &conn{nc: nc, r: nc, timeout: timeout}, nil
+}
+
+// dialTarget opens a connection to the target, tunnelling through an HTTP proxy
+// (CONNECT) when t.Proxy is set. All probe entry points dial through this so a
+// proxy and (later) other transport options apply uniformly.
+func dialTarget(t Target, timeout time.Duration) (*conn, error) {
+	if t.Proxy == "" {
+		return dial(t.Addr, timeout)
+	}
+	nc, err := net.DialTimeout("tcp", t.Proxy, timeout)
+	if err != nil {
+		return nil, fmt.Errorf("proxy dial %s: %w", t.Proxy, err)
+	}
+	if timeout > 0 {
+		_ = nc.SetDeadline(time.Now().Add(timeout))
+	}
+	// Send CONNECT host:port and read the proxy's status line + headers.
+	req := "CONNECT " + t.Addr + " HTTP/1.1\r\nHost: " + t.Addr + "\r\n\r\n"
+	if _, err := nc.Write([]byte(req)); err != nil {
+		nc.Close()
+		return nil, fmt.Errorf("proxy CONNECT write: %w", err)
+	}
+	br := bufio.NewReader(nc)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		nc.Close()
+		return nil, fmt.Errorf("proxy CONNECT response: %w", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		nc.Close()
+		return nil, fmt.Errorf("proxy CONNECT to %s failed: %s", t.Addr, resp.Status)
+	}
+	_ = nc.SetDeadline(time.Time{})
+	// Any bytes the proxy buffered past the CONNECT response belong to the TLS
+	// stream, so read through br.
+	return &conn{nc: nc, r: br, timeout: timeout}, nil
 }
 
 // writeRecords sends raw pre-framed record bytes (the ClientHello record is

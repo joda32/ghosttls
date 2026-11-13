@@ -12,6 +12,8 @@ type Target struct {
 	ServerName string        // SNI (usually the hostname)
 	Timeout    time.Duration // connect + per-read timeout
 	StartTLS   string        // "" for direct TLS, else protocol: smtp/imap/pop3/ftp/...
+	Proxy      string        // optional HTTP proxy host:port; dials via CONNECT when set
+	GREASE     bool          // insert RFC 8701 GREASE values into probes' ClientHello
 }
 
 // ProbeResult reports the outcome of a single ClientHello/ServerHello exchange,
@@ -32,11 +34,17 @@ const defaultTimeout = 6 * time.Second
 // the response. supVersions, if set, is sent as supported_versions (used for a
 // strict TLS 1.3 probe). It performs at most one HelloRetryRequest round-trip.
 func Probe(t Target, version Version, cipherList []CipherID, supVersions []Version) (*ProbeResult, error) {
+	return probeOnce(t, version, cipherList, supVersions, t.GREASE)
+}
+
+// probeOnce is the shared ClientHello/ServerHello exchange, with GREASE
+// injection controlled explicitly (so the GREASE check can force it on).
+func probeOnce(t Target, version Version, cipherList []CipherID, supVersions []Version, grease bool) (*ProbeResult, error) {
 	timeout := t.Timeout
 	if timeout <= 0 {
 		timeout = defaultTimeout
 	}
-	c, err := dial(t.Addr, timeout)
+	c, err := dialTarget(t, timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -53,6 +61,7 @@ func Probe(t Target, version Version, cipherList []CipherID, supVersions []Versi
 		Ciphers:     cipherList,
 		ServerName:  t.ServerName,
 		SupVersions: supVersions,
+		GREASE:      grease,
 	}
 	if err := c.writeRaw(buildClientHello(opts)); err != nil {
 		return nil, err
@@ -75,6 +84,7 @@ func Probe(t Target, version Version, cipherList []CipherID, supVersions []Versi
 			Ciphers:     cipherList,
 			ServerName:  t.ServerName,
 			SupVersions: supVersions,
+			GREASE:      grease,
 			afterHRR:    true,
 			cookie:      sh.cookie,
 			hrrGroup:    sh.hrrGroup,
@@ -100,6 +110,25 @@ func Probe(t Target, version Version, cipherList []CipherID, supVersions []Versi
 	}, nil
 }
 
+// ProbeGREASE sends a ClientHello seeded with RFC 8701 GREASE values and reports
+// whether the server tolerates them: a tolerant server completes the handshake
+// and selects a real (non-GREASE) cipher and version. A reset, alert or a
+// GREASE value echoed back means the server is GREASE-intolerant.
+func ProbeGREASE(t Target, version Version, cipherList []CipherID, supVersions []Version) (tolerant, accepted bool, err error) {
+	res, err := probeOnce(t, version, cipherList, supVersions, true)
+	if err != nil {
+		return false, false, err
+	}
+	if !res.Accepted {
+		return false, false, nil // rejected => intolerant
+	}
+	cipher := uint16(res.Cipher[0])<<8 | uint16(res.Cipher[1])
+	if isGreaseValue(cipher) || isGreaseValue(uint16(res.Version)) {
+		return false, true, nil // server echoed a GREASE value => mishandled
+	}
+	return true, true, nil
+}
+
 // ProbeCompression sends a ClientHello offering DEFLATE compression and reports
 // the server's selected compression method (0 = null). Used by the CRIME check.
 func ProbeCompression(t Target, version Version, cipherList []CipherID) (accepted bool, compression uint8, err error) {
@@ -107,7 +136,7 @@ func ProbeCompression(t Target, version Version, cipherList []CipherID) (accepte
 	if timeout <= 0 {
 		timeout = defaultTimeout
 	}
-	c, err := dial(t.Addr, timeout)
+	c, err := dialTarget(t, timeout)
 	if err != nil {
 		return false, 0, err
 	}
@@ -147,6 +176,47 @@ func ProbeNPN(t Target, version Version, cipherList []CipherID) (offered bool, e
 		return false, nil
 	}
 	return sh.npn, nil
+}
+
+// ProbeGroup offers a single named group (with ECDHE ciphers) and reports
+// whether the server supports that curve: it either completes a ServerHello
+// using it, or sends a HelloRetryRequest asking for that very group (which a
+// server only does for a group it supports). Used to enumerate offered curves.
+func ProbeGroup(t Target, version Version, group uint16, ecdheCiphers []CipherID, supVersions []Version) (bool, error) {
+	timeout := t.Timeout
+	if timeout <= 0 {
+		timeout = defaultTimeout
+	}
+	c, err := dialTarget(t, timeout)
+	if err != nil {
+		return false, err
+	}
+	defer c.close()
+	if t.StartTLS != "" {
+		if err := doStartTLS(c, t.StartTLS, t.ServerName); err != nil {
+			return false, err
+		}
+	}
+	opts := &HelloOpts{
+		Version:     version,
+		Ciphers:     ecdheCiphers,
+		ServerName:  t.ServerName,
+		SupVersions: supVersions,
+		Groups:      []uint16{group},
+	}
+	if err := c.writeRaw(buildClientHello(opts)); err != nil {
+		return false, err
+	}
+	sh, err := readServerHello(c)
+	if err != nil {
+		return false, nil // alert / no hello => not supported
+	}
+	if sh.isHRR {
+		// HRR requesting our group means the server supports it (it wants a
+		// key_share for a group it accepts).
+		return sh.hrrGroup == group, nil
+	}
+	return true, nil
 }
 
 var errFatalAlert = errors.New("server sent fatal alert")

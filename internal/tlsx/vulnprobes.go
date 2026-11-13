@@ -15,7 +15,7 @@ func sendClientHello(t Target, opts *HelloOpts) (*conn, error) {
 	if timeout <= 0 {
 		timeout = defaultTimeout
 	}
-	c, err := dial(t.Addr, timeout)
+	c, err := dialTarget(t, timeout)
 	if err != nil {
 		return nil, err
 	}

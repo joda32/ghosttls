@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -65,11 +66,12 @@ func (s *Scanner) breach(r *report.Result) {
 		timeout = 6 * time.Second
 	}
 	tr := &http.Transport{
-		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true, ServerName: s.Target.ServerName},
+		TLSClientConfig:     s.httpTLSConfig(),
 		DialContext:         (&net.Dialer{Timeout: timeout}).DialContext,
 		TLSHandshakeTimeout: timeout,
 		DisableKeepAlives:   true,
 		DisableCompression:  true, // keep Content-Encoding visible instead of auto-decoding
+		Proxy:               s.httpProxy(),
 	}
 	client := &http.Client{
 		Transport:     tr,
@@ -110,11 +112,11 @@ func (s *Scanner) fetchHTTP() {
 		timeout = 6 * time.Second
 	}
 	tr := &http.Transport{
-		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true, ServerName: s.Target.ServerName},
+		TLSClientConfig:     s.httpTLSConfig(),
 		DialContext:         (&net.Dialer{Timeout: timeout}).DialContext,
 		TLSHandshakeTimeout: timeout,
 		DisableKeepAlives:   true,
-		Proxy:               nil,
+		Proxy:               s.httpProxy(),
 	}
 	client := &http.Client{
 		Transport: tr,
@@ -340,4 +342,29 @@ func parseMaxAge(v string) (seconds int, ok bool) {
 	return 0, false // no max-age directive
 }
 
-func (s *Scanner) addWarning(w string) { s.extraWarnings = append(s.extraWarnings, w) }
+func (s *Scanner) addWarning(w string) {
+	s.mu.Lock()
+	s.extraWarnings = append(s.extraWarnings, w)
+	s.mu.Unlock()
+}
+
+// httpTLSConfig builds the TLS config for HTTP probes, adding a client
+// certificate for mutual-TLS servers when one is configured.
+func (s *Scanner) httpTLSConfig() *tls.Config {
+	cfg := &tls.Config{InsecureSkipVerify: true, ServerName: s.Target.ServerName}
+	if s.clientCert != nil {
+		cfg.Certificates = []tls.Certificate{*s.clientCert}
+	}
+	return cfg
+}
+
+// httpProxy returns an http.Transport Proxy func routing through the configured
+// proxy, or nil for a direct connection.
+func (s *Scanner) httpProxy() func(*http.Request) (*url.URL, error) {
+	if s.Target.Proxy == "" {
+		return nil
+	}
+	return func(*http.Request) (*url.URL, error) {
+		return &url.URL{Scheme: "http", Host: s.Target.Proxy}, nil
+	}
+}

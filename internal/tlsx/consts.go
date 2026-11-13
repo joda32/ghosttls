@@ -62,6 +62,8 @@ const (
 	hsCertificateRequest  uint8 = 13
 	hsServerHelloDone     uint8 = 14
 	hsCertificateVerify   uint8 = 15
+	hsClientKeyExchange   uint8 = 16
+	hsFinished            uint8 = 20
 	hsCertificateStatus   uint8 = 22
 )
 

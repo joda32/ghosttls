@@ -28,6 +28,9 @@ func (s *Scanner) Certificate(r *report.Result) {
 		ServerName:         s.Target.ServerName,
 		MinVersion:         tls.VersionTLS10,
 	}
+	if s.clientCert != nil {
+		cfg.Certificates = []tls.Certificate{*s.clientCert}
+	}
 	state, ok := s.handshakeTLS(cfg)
 	if !ok {
 		add(r, "cert", report.SevWarn, "could not retrieve certificate", "", "")
@@ -184,6 +187,9 @@ func (s *Scanner) collectAltCert(r *report.Result, primary *x509.Certificate) {
 		MinVersion:         tls.VersionTLS12,
 		MaxVersion:         tls.VersionTLS12, // cipher-suite restriction only bites <=1.2
 		CipherSuites:       suites,
+	}
+	if s.clientCert != nil {
+		cfg.Certificates = []tls.Certificate{*s.clientCert}
 	}
 	state, ok := s.handshakeTLS(cfg)
 	if !ok || len(state.PeerCertificates) == 0 {

@@ -39,6 +39,18 @@ type HelloOpts struct {
 	// that supports NPN echoes it in its ServerHello.
 	OfferNPN bool
 
+	// GREASE injects RFC 8701 GREASE values into the cipher list, supported
+	// groups, supported versions and a reserved extension. A tolerant server
+	// ignores them and negotiates normally; an intolerant one fails the
+	// handshake, which the GREASE check detects.
+	GREASE bool
+
+	// RenegInfo, when non-nil, is sent as the renegotiation_info (RFC 5746)
+	// extension's renegotiated_connection value — the prior handshake's client
+	// verify_data — so a secure-renegotiation server accepts a client-initiated
+	// renegotiation ClientHello. An empty renegotiation_info is sent otherwise.
+	RenegInfo []byte
+
 	// SessionID, when non-nil, overrides the legacy_session_id field (used by
 	// the Ticketbleed probe to send a short, known session id). An empty
 	// non-nil slice sends a zero-length id.
@@ -47,6 +59,11 @@ type HelloOpts struct {
 	// SessionTicket, when non-nil, adds a session_ticket (0x0023) extension
 	// carrying this ticket (used by the Ticketbleed probe to resume).
 	SessionTicket []byte
+
+	// Groups, when non-empty, overrides the advertised supported_groups (and the
+	// TLS 1.3 key_share for any group we can generate), used to enumerate which
+	// named curves a server supports by offering one at a time.
+	Groups []uint16
 
 	// afterHRR switches the record version to 0x0303 and injects the HRR cookie
 	// / server-selected key share group. Set by the HRR path.
@@ -64,6 +81,9 @@ type HelloOpts struct {
 func (o *HelloOpts) groupsToOffer() []uint16 {
 	if o.hrrGroup != 0 {
 		return []uint16{o.hrrGroup}
+	}
+	if len(o.Groups) > 0 {
+		return o.Groups
 	}
 	return []uint16{groupX25519, groupSecp256r1, groupSecp384r1, groupSecp521r1}
 }
@@ -116,8 +136,11 @@ func buildClientHello(o *HelloOpts) []byte {
 			}
 		})
 
-		// cipher_suites
+		// cipher_suites (a GREASE value leads the list when requested).
 		w.block16(func(w *builder) {
+			if o.GREASE {
+				w.u16(greaseCipher)
+			}
 			for _, c := range o.Ciphers {
 				w.raw(c[:])
 			}
@@ -166,6 +189,9 @@ func writeExtensions(w *builder, o *HelloOpts) {
 	if len(supVers) > 0 {
 		ext(w, extSupportedVersions, func(w *builder) {
 			w.block8(func(w *builder) {
+				if o.GREASE {
+					w.u16(greaseVersion)
+				}
 				for _, v := range supVers {
 					w.u16(uint16(v))
 				}
@@ -195,6 +221,9 @@ func writeExtensions(w *builder, o *HelloOpts) {
 	groups := o.groupsToOffer()
 	ext(w, extSupportedGroups, func(w *builder) {
 		w.block16(func(w *builder) {
+			if o.GREASE {
+				w.u16(greaseGroup)
+			}
 			for _, g := range groups {
 				w.u16(g)
 			}
@@ -257,10 +286,32 @@ func writeExtensions(w *builder, o *HelloOpts) {
 		ext(w, extHeartbeat, func(w *builder) { w.u8(1) })
 	}
 
-	// renegotiation_info (ff01): empty (RFC 5746). Harmless and widely expected.
+	// renegotiation_info (ff01): the prior verify_data for a renegotiation
+	// ClientHello (RFC 5746), else empty. Harmless and widely expected.
 	ext(w, extRenegotiationInfo, func(w *builder) {
-		w.block8(func(w *builder) {})
+		w.block8(func(w *builder) { w.raw(o.RenegInfo) })
 	})
+
+	// A reserved GREASE extension (empty), last, for the GREASE tolerance probe.
+	if o.GREASE {
+		ext(w, greaseExt, func(w *builder) {})
+	}
+}
+
+// RFC 8701 GREASE values. Distinct values are used across the fields so a
+// mis-handling server is more likely to surface. All are "reserved" codepoints
+// a conformant server must ignore.
+const (
+	greaseCipher  uint16 = 0x0a0a
+	greaseGroup   uint16 = 0x1a1a
+	greaseVersion uint16 = 0x2a2a
+	greaseExt     uint16 = 0x3a3a
+)
+
+// isGreaseValue reports whether v is one of the 16 RFC 8701 GREASE codepoints
+// (both bytes equal and of the form 0xN A).
+func isGreaseValue(v uint16) bool {
+	return (v&0x0f0f) == 0x0a0a && (v>>8) == (v&0xff)
 }
 
 // ext writes one extension: type, 16-bit length, body.

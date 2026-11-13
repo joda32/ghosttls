@@ -6,6 +6,7 @@ package main
 
 import (
 	"bufio"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"net"
@@ -21,16 +22,23 @@ import (
 
 // scanOpts carries the enabled/disabled checks for a scan.
 type scanOpts struct {
-	starttls string
-	sni      string
-	timeout  time.Duration
-	noCipher bool
-	noCert   bool
-	noVuln   bool
-	noHTTP   bool
-	noALPN   bool
-	noSim    bool
-	noRating bool
+	starttls   string
+	sni        string
+	timeout    time.Duration
+	proxy      string
+	grease     bool
+	clientCert *tls.Certificate
+	serial     bool // run a host's checks sequentially (no intra-host concurrency)
+	noCipher   bool
+	noCert     bool
+	noVuln     bool
+	noHTTP     bool
+	noALPN     bool
+	noSim      bool
+	noCurves   bool
+	noGREASE   bool
+	noInject   bool
+	noRating   bool
 }
 
 func main() {
@@ -49,7 +57,15 @@ func main() {
 		noHTTP      = flag.Bool("no-http", false, "skip HTTP header checks (HSTS, security headers, cookies)")
 		noALPN      = flag.Bool("no-alpn", false, "skip ALPN/NPN detection")
 		noSim       = flag.Bool("no-clientsim", false, "skip client simulation")
+		noCurves    = flag.Bool("no-curves", false, "skip elliptic-curve enumeration")
+		noGREASE    = flag.Bool("no-grease", false, "skip the GREASE (RFC 8701) tolerance check")
+		noInject    = flag.Bool("no-starttls-inject", false, "skip the STARTTLS command-injection check")
 		noRating    = flag.Bool("no-rating", false, "skip the SSL-Labs rating/grade")
+		proxy       = flag.String("proxy", "", "HTTP proxy host:port to tunnel probes through (CONNECT)")
+		grease      = flag.Bool("grease", false, "send RFC 8701 GREASE values in every probe (not just the GREASE check)")
+		clientCert  = flag.String("cert", "", "client certificate PEM file for mutual TLS (needs -key)")
+		clientKey   = flag.String("key", "", "client private-key PEM file for mutual TLS (needs -cert)")
+		serial      = flag.Bool("serial", false, "run each host's checks sequentially instead of concurrently")
 	)
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage: ghosttls [flags] <host[:port]>\n       ghosttls [flags] -file targets.txt\n\n")
@@ -59,8 +75,22 @@ func main() {
 
 	opts := scanOpts{
 		starttls: *starttls, sni: *sni, timeout: *timeout,
+		proxy: *proxy, grease: *grease, serial: *serial,
 		noCipher: *noCipher, noCert: *noCert, noVuln: *noVuln,
-		noHTTP: *noHTTP, noALPN: *noALPN, noSim: *noSim, noRating: *noRating,
+		noHTTP: *noHTTP, noALPN: *noALPN, noSim: *noSim,
+		noCurves: *noCurves, noGREASE: *noGREASE, noInject: *noInject, noRating: *noRating,
+	}
+	if *clientCert != "" || *clientKey != "" {
+		if *clientCert == "" || *clientKey == "" {
+			fmt.Fprintln(os.Stderr, "ghosttls: -cert and -key must be given together")
+			os.Exit(2)
+		}
+		cert, err := tls.LoadX509KeyPair(*clientCert, *clientKey)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "ghosttls: load client certificate: %v\n", err)
+			os.Exit(1)
+		}
+		opts.clientCert = &cert
 	}
 	threshold := report.ParseSeverity(*severityStr)
 
@@ -131,6 +161,8 @@ func scanOne(arg string, opts scanOpts) *report.Result {
 		ServerName: serverName,
 		Timeout:    opts.timeout,
 		StartTLS:   opts.starttls,
+		Proxy:      opts.proxy,
+		GREASE:     opts.grease,
 	}
 	result := &report.Result{
 		TargetHost: host,
@@ -144,35 +176,75 @@ func scanOne(arg string, opts scanOpts) *report.Result {
 		result.Add(report.Finding{ID: "scan", Severity: report.SevFatal, Finding: "could not start scan: " + err.Error()})
 		return result
 	}
+	if opts.clientCert != nil {
+		scanner.UseClientCert(opts.clientCert)
+	}
 
+	// Phase A: protocol support must come first (fills the version cache).
 	scanner.Protocols(result)
-	if !opts.noCipher {
-		scanner.Ciphers(result)
-		scanner.Cipherlists(result)
-		scanner.ServerPreference(result)
-	}
-	if !opts.noCert {
-		scanner.Certificate(result)
-	}
-	if !opts.noVuln {
-		scanner.Vulnerabilities(result)
-	}
-	if !opts.noHTTP {
-		scanner.HTTP(result)
-	}
-	if !opts.noALPN {
-		scanner.ALPN(result)
-	}
-	if !opts.noSim {
-		scanner.ClientSimulation(result)
-	}
-	// Rating runs last: it folds protocols, ciphers, cert, vuln findings and the
-	// HTTP header caps/warnings into a grade. Like testssl's set_rating_state, a
-	// meaningful grade requires the cipher checks.
+
+	// Phase B: the two cache-filling prerequisites — cipher enumeration
+	// (s.offered) and certificate retrieval (s.cert) — which later checks read.
+	runGroup(opts.serial,
+		cond(!opts.noCipher, func() { scanner.Ciphers(result) }),
+		cond(!opts.noCert, func() { scanner.Certificate(result) }),
+	)
+
+	// Phase C: every check that only reads the caches now runs concurrently.
+	// ROBOT (in Vulnerabilities) reads s.cert, so Certificate (phase B) precedes it.
+	runGroup(opts.serial,
+		cond(!opts.noCipher, func() { scanner.Cipherlists(result); scanner.ServerPreference(result) }),
+		cond(!opts.noCipher && !opts.noCurves, func() { scanner.Curves(result) }),
+		cond(!opts.noVuln, func() { scanner.Vulnerabilities(result) }),
+		cond(!opts.noHTTP, func() { scanner.HTTP(result) }),
+		cond(!opts.noALPN, func() { scanner.ALPN(result) }),
+		cond(!opts.noSim, func() { scanner.ClientSimulation(result) }),
+		cond(!opts.noGREASE, func() { scanner.GREASE(result) }),
+		cond(!opts.noInject, func() { scanner.StartTLSInjection(result) }),
+	)
+
+	// Phase D: rating runs last — it folds protocols, ciphers, cert, vuln
+	// findings and the HTTP caps/warnings into a grade. Like testssl's
+	// set_rating_state, a meaningful grade requires the cipher checks.
 	if !opts.noRating && !opts.noCipher {
 		scanner.Rating(result)
 	}
 	return result
+}
+
+// cond returns fn when enabled, else nil (skipped by runGroup).
+func cond(enabled bool, fn func()) func() {
+	if !enabled {
+		return nil
+	}
+	return fn
+}
+
+// runGroup runs the given check functions. When serial is false they run
+// concurrently (one goroutine each) and the call returns once all finish; nil
+// entries are skipped. Findings go through report.Result.Add, which is
+// mutex-guarded, and the scanner's shared slices through locked helpers.
+func runGroup(serial bool, fns ...func()) {
+	if serial {
+		for _, fn := range fns {
+			if fn != nil {
+				fn()
+			}
+		}
+		return
+	}
+	var wg sync.WaitGroup
+	for _, fn := range fns {
+		if fn == nil {
+			continue
+		}
+		wg.Add(1)
+		go func(f func()) {
+			defer wg.Done()
+			f()
+		}(fn)
+	}
+	wg.Wait()
 }
 
 // readTargets reads host[:port] entries from a file, one per line, ignoring

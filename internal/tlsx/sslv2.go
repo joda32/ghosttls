@@ -25,7 +25,7 @@ func ProbeSSLv2(t Target, sslv2Ciphers [][3]byte) (*SSLv2Result, error) {
 	if timeout <= 0 {
 		timeout = defaultTimeout
 	}
-	c, err := dial(t.Addr, timeout)
+	c, err := dialTarget(t, timeout)
 	if err != nil {
 		return nil, err
 	}

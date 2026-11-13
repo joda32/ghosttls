@@ -7,7 +7,10 @@
 // plus the unranked string-only levels WARN, FATAL and DEBUG.
 package report
 
-import "strings"
+import (
+	"strings"
+	"sync"
+)
 
 // Severity is the ranked severity of a finding.
 type Severity int
@@ -123,12 +126,17 @@ type Result struct {
 	Service    string // detected application service (HTTP, SMTP, ...)
 	StartTime  int64  // unix seconds
 	Findings   []Finding
+
+	mu sync.Mutex // guards Findings for concurrent checks
 }
 
 // Add appends a finding to the result. It is the single entry point checks use,
-// analogous to testssl's fileout() dispatcher.
+// analogous to testssl's fileout() dispatcher, and is safe for concurrent use
+// so a host's checks can run in parallel.
 func (r *Result) Add(f Finding) {
+	r.mu.Lock()
 	r.Findings = append(r.Findings, f)
+	r.mu.Unlock()
 }
 
 // ShouldShow reports whether a finding at the given severity passes a

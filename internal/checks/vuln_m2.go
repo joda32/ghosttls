@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"ghosttls/internal/rating"
 	"ghosttls/internal/report"
 	"ghosttls/internal/tlsx"
 )
@@ -103,6 +104,10 @@ func (s *Scanner) vulnLogjamDHParams(r *report.Result) {
 	res, err := tlsx.ProbeDHParams(s.Target, ver, append(withoutSCSV(allDHCiphers), scsv))
 	if err != nil || !res.Negotiated {
 		return
+	}
+	// The ephemeral DH prime size participates in the key-exchange grade.
+	if res.PrimeBits > 0 {
+		s.addKey(rating.KeyInfo{Type: "DH", Bits: res.PrimeBits})
 	}
 	name, common := commonPrimes[res.PrimeHex]
 	switch {
@@ -215,19 +220,33 @@ func (s *Scanner) vulnOpossum(r *report.Result) {
 	add(r, "opossum", report.SevOK, "not vulnerable", cve, cwe)
 }
 
-// vulnClientReneg reports on client-initiated renegotiation (CVE-2011-1473). A
-// full active test needs a completed, encrypted handshake with renegotiation,
-// which pure-Go sockets cannot drive (testssl itself shells out to openssl for
-// this). We report the one case we can decide: TLS 1.3-only servers are immune.
+// vulnClientReneg implements the client-initiated renegotiation check
+// (CVE-2011-1473). TLS 1.3 removed renegotiation, so a 1.3-only server is immune.
+// Otherwise ghosttls drives a real TLS 1.2 ECDHE+AES-GCM handshake and sends a
+// renegotiation ClientHello inside the session (tlsx.ProbeClientReneg): a server
+// that answers with a ServerHello honours client renegotiation and is exposed to
+// the DoS; one that refuses (alert or drop) is safe.
 func (s *Scanner) vulnClientReneg(r *report.Result) {
+	const cve, cwe = "CVE-2011-1473", "CWE-310"
 	tls13Only := s.supported[tlsx.VerTLS13] &&
 		!s.supported[tlsx.VerTLS12] && !s.supported[tlsx.VerTLS11] &&
 		!s.supported[tlsx.VerTLS10] && !s.supported[tlsx.VerSSL30]
 	if tls13Only {
-		add(r, "secure_client_renego", report.SevOK, "not vulnerable (TLS 1.3 only, no renegotiation)", "CVE-2011-1473", "CWE-310")
+		add(r, "secure_client_renego", report.SevOK, "not vulnerable (TLS 1.3 only, no renegotiation)", cve, cwe)
 		return
 	}
-	add(r, "secure_client_renego", report.SevInfo,
-		"not tested (active client-renegotiation probe requires a completed handshake; not available in socket mode)",
-		"CVE-2011-1473", "CWE-310")
+	verdict, err := tlsx.ProbeClientReneg(s.Target)
+	if err != nil {
+		return
+	}
+	switch verdict {
+	case tlsx.RenegAccepted:
+		add(r, "secure_client_renego", report.SevHigh,
+			"VULNERABLE -- server accepts client-initiated renegotiation (DoS exposure)", cve, cwe)
+	case tlsx.RenegRefused:
+		add(r, "secure_client_renego", report.SevOK, "not vulnerable (client-initiated renegotiation refused)", cve, cwe)
+	default:
+		add(r, "secure_client_renego", report.SevInfo,
+			"not tested (no ECDHE+AES-GCM path available for the active probe)", cve, cwe)
+	}
 }

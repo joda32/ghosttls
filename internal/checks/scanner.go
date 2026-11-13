@@ -6,8 +6,10 @@
 package checks
 
 import (
+	"crypto/tls"
 	"math/big"
 	"net/http"
+	"sync"
 
 	"ghosttls/internal/certs"
 	"ghosttls/internal/ciphers"
@@ -36,6 +38,26 @@ type Scanner struct {
 	// consumed by Rating().
 	extraCaps     []rating.Cap
 	extraWarnings []string
+	// ephemeral key-exchange keys (weakest ECDHE curve, DHE prime) for the
+	// rating's key-exchange score, filled by Curves() and the Logjam DH probe.
+	extraKeys []rating.KeyInfo
+	// clientCert, when set, is presented for mutual-TLS servers by the
+	// crypto/tls handshakes (certificate retrieval, HTTP, STARTTLS injection).
+	clientCert *tls.Certificate
+
+	// mu guards the shared result-feeding slices above when checks run
+	// concurrently (extraKeys/extraWarnings/extraCaps).
+	mu sync.Mutex
+}
+
+// UseClientCert sets the client certificate presented to mutual-TLS servers.
+func (s *Scanner) UseClientCert(cert *tls.Certificate) { s.clientCert = cert }
+
+// addKey records an ephemeral key-exchange key for the rating (thread-safe).
+func (s *Scanner) addKey(k rating.KeyInfo) {
+	s.mu.Lock()
+	s.extraKeys = append(s.extraKeys, k)
+	s.mu.Unlock()
 }
 
 // httpState caches the single HTTP response the header checks share.

@@ -22,19 +22,23 @@ certificate) work end-to-end against real servers.
 | Vulnerabilities: Heartbleed, CCS injection, TLS_FALLBACK_SCSV, secure renegotiation | ✅ working (active probes) |
 | Vulnerabilities: ROBOT (Bleichenbacher), ticketbleed, Logjam DH-params/common-primes | ✅ working (active probes) |
 | Vulnerabilities: BREACH, Winshock (CVE-2014-6321), Opossum (CVE-2025-49812) | ✅ working |
-| Vulnerabilities: client-initiated reneg (DoS) | ⚠️ reported (active probe needs completed-handshake crypto — openssl-only even in testssl) |
+| Vulnerabilities: client-initiated reneg (DoS, CVE-2011-1473) | ✅ working (active probe: real pure-Go TLS 1.2 ECDHE+AES-GCM handshake, then a renegotiation ClientHello) |
+| Vulnerabilities: STARTTLS command injection | ✅ working (STARTTLS services) |
+| Elliptic-curve enumeration + GREASE (RFC 8701) tolerance | ✅ working |
 | SSL-Labs rating / letter grade (`run_rating`, 2009r spec: 30/30/40 weights, grade caps, A+..F/T/M) | ✅ working |
 | HTTP headers: HSTS, HPKP, security headers, cookie flags, app banner, F5 BIG-IP cookies (`run_hsts`/`run_security_headers`/`run_cookie_flags`) | ✅ working |
 | Client simulation (`run_client_simulation`, 33 current clients from testssl's data) | ✅ working |
 | ALPN/HTTP2 + NPN (`run_alpn`/`run_npn`) | ✅ working |
 | Mass / parallel testing (`-file targets.txt`, bounded `-parallel`) | ✅ working |
-| Proxy (CONNECT), mTLS client certs, GREASE, STARTTLS-injection | ⏳ roadmap (M5) |
+| Proxy (CONNECT), mTLS client certs | ✅ working (`-proxy`, `-cert`/`-key`) |
+| Per-host probe concurrency | ✅ working (`-serial` to disable) |
 | Output: terminal, testssl-compat flat/pretty JSON, CSV | ✅ working |
 
-**Performance note:** scanning is currently sequential (one TCP connection per
-probe), so a slow or throttling host can take a minute-plus (comparable to
-testssl.sh); fast CDNs scan in seconds. Per-host probe concurrency is a planned
-optimization.
+**Performance note:** a host's independent checks run concurrently (each probe
+still opens its own TCP connection), so a scan is noticeably faster than a purely
+sequential one — fast CDNs scan in ~1.5 s. Pass `-serial` to run a host's checks
+one at a time (useful for rate-limiting servers). In `-file` mode, hosts are also
+scanned in parallel (`-parallel N`).
 
 ## Design
 
@@ -58,6 +62,9 @@ go build -o ghosttls ./cmd/ghosttls
 ./ghosttls --no-rating example.com            # skip the SSL-Labs grade
 ./ghosttls -file targets.txt -parallel 20     # mass-test many hosts concurrently
 ./ghosttls --no-clientsim --no-alpn example.com
+./ghosttls -proxy 127.0.0.1:8080 example.com  # tunnel probes through an HTTP proxy
+./ghosttls -cert client.pem -key client.key example.com   # mutual TLS
+./ghosttls -serial example.com                # one check at a time (rate-limited hosts)
 ```
 
 ## Layout

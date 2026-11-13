@@ -85,7 +85,9 @@ func (s *Scanner) ratingInput(r *report.Result) rating.Input {
 	in.CertRetrieved = s.cert.retrieved
 	in.KeyType = s.cert.keyType
 	in.KeyBits = s.cert.keyBits
-	in.Keys = s.cert.keys // every leaf's key; key exchange scores the weakest
+	// Key exchange scores the weakest of: every leaf's key plus the ephemeral
+	// ECDHE curve / DHE prime captured by Curves() and the Logjam DH probe.
+	in.Keys = append(append([]rating.KeyInfo{}, s.cert.keys...), s.extraKeys...)
 	in.SigSHA1 = s.cert.sigSHA1
 	in.SigMD5 = s.cert.sigMD5
 	in.Trusted = s.cert.trusted
