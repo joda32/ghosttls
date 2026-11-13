@@ -109,6 +109,9 @@ func (s *Scanner) Certificate(r *report.Result) {
 		add(r, "OCSP_stapling", report.SevInfo, "OCSP stapling not offered", "", "")
 	}
 
+	// Certificate Transparency, validation level, intermediate validity.
+	s.certExtras(r, leaf, state.PeerCertificates[1:])
+
 	// Trust against the five CA stores.
 	s.verifyTrust(r, leaf, state.PeerCertificates[1:])
 

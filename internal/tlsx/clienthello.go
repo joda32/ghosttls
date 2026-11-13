@@ -65,6 +65,10 @@ type HelloOpts struct {
 	// named curves a server supports by offering one at a time.
 	Groups []uint16
 
+	// SigAlgs, when non-empty, overrides the signature_algorithms list, used to
+	// enumerate which signature algorithms a server supports one at a time.
+	SigAlgs []uint16
+
 	// afterHRR switches the record version to 0x0303 and injects the HRR cookie
 	// / server-selected key share group. Set by the HRR path.
 	afterHRR bool
@@ -208,9 +212,13 @@ func writeExtensions(w *builder, o *HelloOpts) {
 
 	// signature_algorithms (000d) for TLS 1.2+.
 	if o.Version >= VerTLS12 {
+		sigAlgs := o.SigAlgs
+		if len(sigAlgs) == 0 {
+			sigAlgs = defaultSigAlgs
+		}
 		ext(w, extSignatureAlgorithms, func(w *builder) {
 			w.block16(func(w *builder) {
-				for _, sa := range defaultSigAlgs {
+				for _, sa := range sigAlgs {
 					w.u16(sa)
 				}
 			})

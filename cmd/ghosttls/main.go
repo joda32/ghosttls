@@ -28,7 +28,8 @@ type scanOpts struct {
 	proxy      string
 	grease     bool
 	clientCert *tls.Certificate
-	serial     bool // run a host's checks sequentially (no intra-host concurrency)
+	serial     bool   // run a host's checks sequentially (no intra-host concurrency)
+	ipMode     string // "one" (first resolved IP) or "all" (every resolved IP)
 	noCipher   bool
 	noCert     bool
 	noVuln     bool
@@ -38,6 +39,7 @@ type scanOpts struct {
 	noCurves   bool
 	noGREASE   bool
 	noInject   bool
+	noDefaults bool
 	noRating   bool
 }
 
@@ -60,12 +62,14 @@ func main() {
 		noCurves    = flag.Bool("no-curves", false, "skip elliptic-curve enumeration")
 		noGREASE    = flag.Bool("no-grease", false, "skip the GREASE (RFC 8701) tolerance check")
 		noInject    = flag.Bool("no-starttls-inject", false, "skip the STARTTLS command-injection check")
+		noDefaults  = flag.Bool("no-serverdefaults", false, "skip signature-algorithm enumeration, session resumption and CAA")
 		noRating    = flag.Bool("no-rating", false, "skip the SSL-Labs rating/grade")
 		proxy       = flag.String("proxy", "", "HTTP proxy host:port to tunnel probes through (CONNECT)")
 		grease      = flag.Bool("grease", false, "send RFC 8701 GREASE values in every probe (not just the GREASE check)")
 		clientCert  = flag.String("cert", "", "client certificate PEM file for mutual TLS (needs -key)")
 		clientKey   = flag.String("key", "", "client private-key PEM file for mutual TLS (needs -cert)")
 		serial      = flag.Bool("serial", false, "run each host's checks sequentially instead of concurrently")
+		ipMode      = flag.String("ip", "one", "which resolved IPs to scan: 'one' (first) or 'all' (every A/AAAA, incl. IPv6)")
 	)
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage: ghosttls [flags] <host[:port]>\n       ghosttls [flags] -file targets.txt\n\n")
@@ -75,10 +79,11 @@ func main() {
 
 	opts := scanOpts{
 		starttls: *starttls, sni: *sni, timeout: *timeout,
-		proxy: *proxy, grease: *grease, serial: *serial,
+		proxy: *proxy, grease: *grease, serial: *serial, ipMode: *ipMode,
 		noCipher: *noCipher, noCert: *noCert, noVuln: *noVuln,
 		noHTTP: *noHTTP, noALPN: *noALPN, noSim: *noSim,
-		noCurves: *noCurves, noGREASE: *noGREASE, noInject: *noInject, noRating: *noRating,
+		noCurves: *noCurves, noGREASE: *noGREASE, noInject: *noInject,
+		noDefaults: *noDefaults, noRating: *noRating,
 	}
 	if *clientCert != "" || *clientKey != "" {
 		if *clientCert == "" || *clientKey == "" {
@@ -118,16 +123,17 @@ func main() {
 	}
 }
 
-// scanAll scans every target, concurrently when more than one, preserving input
-// order in the returned slice.
+// scanAll scans every target (each expanding to one or more IPs), concurrently
+// across targets when more than one, preserving input order in the flattened
+// result slice.
 func scanAll(targets []string, opts scanOpts, parallel int) []*report.Result {
 	if len(targets) == 1 {
-		return []*report.Result{scanOne(targets[0], opts)}
+		return scanOne(targets[0], opts)
 	}
 	if parallel < 1 {
 		parallel = 1
 	}
-	results := make([]*report.Result, len(targets))
+	perTarget := make([][]*report.Result, len(targets))
 	sem := make(chan struct{}, parallel)
 	var wg sync.WaitGroup
 	for i, t := range targets {
@@ -136,28 +142,45 @@ func scanAll(targets []string, opts scanOpts, parallel int) []*report.Result {
 		go func(i int, t string) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			results[i] = scanOne(t, opts)
+			perTarget[i] = scanOne(t, opts)
 		}(i, t)
 	}
 	wg.Wait()
-	return results
+	var out []*report.Result
+	for _, rs := range perTarget {
+		out = append(out, rs...)
+	}
+	return out
 }
 
-// scanOne runs the enabled checks against a single target and returns its
-// result. Failures to build the scanner are surfaced as a WARN finding so mass
-// scans never abort on one bad host.
-func scanOne(arg string, opts scanOpts) *report.Result {
+// scanOne resolves a target to its IPs (per opts.ipMode) and scans each,
+// returning one result per IP. With "all" it covers every A/AAAA record
+// (IPv6 included), matching testssl's multi-IP behaviour.
+func scanOne(arg string, opts scanOpts) []*report.Result {
 	host, port := splitTarget(arg, opts.starttls)
 	serverName := opts.sni
 	if serverName == "" {
 		serverName = host
 	}
-	ip := host
-	if addrs, err := net.LookupHost(host); err == nil && len(addrs) > 0 {
-		ip = addrs[0]
+	ips := resolveIPs(host, port, opts.ipMode, opts.timeout)
+	if len(ips) == 0 {
+		res := &report.Result{TargetHost: host, IP: host, Port: port, Service: serviceName(opts.starttls), StartTime: time.Now().Unix()}
+		res.Add(report.Finding{ID: "scan", Severity: report.SevFatal, Finding: "could not resolve host " + host})
+		return []*report.Result{res}
 	}
+	var out []*report.Result
+	for _, ip := range ips {
+		out = append(out, scanIP(host, ip, port, serverName, opts))
+	}
+	return out
+}
+
+// scanIP runs the enabled checks against a single resolved IP (SNI stays the
+// hostname). Failures to build the scanner surface as a FATAL finding so a bad
+// host never aborts the batch.
+func scanIP(host, ip, port, serverName string, opts scanOpts) *report.Result {
 	target := tlsx.Target{
-		Addr:       net.JoinHostPort(host, port),
+		Addr:       net.JoinHostPort(ip, port), // pin to this IP; SNI carries the name
 		ServerName: serverName,
 		Timeout:    opts.timeout,
 		StartTLS:   opts.starttls,
@@ -201,6 +224,7 @@ func scanOne(arg string, opts scanOpts) *report.Result {
 		cond(!opts.noSim, func() { scanner.ClientSimulation(result) }),
 		cond(!opts.noGREASE, func() { scanner.GREASE(result) }),
 		cond(!opts.noInject, func() { scanner.StartTLSInjection(result) }),
+		cond(!opts.noDefaults, func() { scanner.ServerDefaults(result); scanner.CAA(result) }),
 	)
 
 	// Phase D: rating runs last — it folds protocols, ciphers, cert, vuln
@@ -245,6 +269,39 @@ func runGroup(serial bool, fns ...func()) {
 		}(fn)
 	}
 	wg.Wait()
+}
+
+// resolveIPs returns the IPs to scan for host. A literal IP is returned as-is.
+// For "one" it is the first resolved address; for "all" it is every A/AAAA
+// record that accepts a TCP connection (so dead IPv6 addresses don't stall the
+// scan), falling back to the first address if none are reachable.
+func resolveIPs(host, port, mode string, timeout time.Duration) []string {
+	if net.ParseIP(host) != nil {
+		return []string{host}
+	}
+	addrs, err := net.LookupHost(host)
+	if err != nil || len(addrs) == 0 {
+		return nil
+	}
+	if mode != "all" {
+		return []string{addrs[0]}
+	}
+	dialTimeout := timeout
+	if dialTimeout <= 0 || dialTimeout > 2*time.Second {
+		dialTimeout = 2 * time.Second
+	}
+	var reachable []string
+	for _, ip := range addrs {
+		c, err := net.DialTimeout("tcp", net.JoinHostPort(ip, port), dialTimeout)
+		if err == nil {
+			c.Close()
+			reachable = append(reachable, ip)
+		}
+	}
+	if len(reachable) == 0 {
+		return []string{addrs[0]}
+	}
+	return reachable
 }
 
 // readTargets reads host[:port] entries from a file, one per line, ignoring

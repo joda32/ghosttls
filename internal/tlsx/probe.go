@@ -219,6 +219,45 @@ func ProbeGroup(t Target, version Version, group uint16, ecdheCiphers []CipherID
 	return true, nil
 }
 
+// ProbeSigAlg offers a single signature_algorithms value (with the given
+// ciphers) and reports whether the server completes a ServerHello — i.e. it has
+// a certificate it can sign with using that algorithm. Used to enumerate the
+// server's supported signature algorithms.
+func ProbeSigAlg(t Target, version Version, sigAlg uint16, cipherList []CipherID, supVersions []Version) (bool, error) {
+	timeout := t.Timeout
+	if timeout <= 0 {
+		timeout = defaultTimeout
+	}
+	c, err := dialTarget(t, timeout)
+	if err != nil {
+		return false, err
+	}
+	defer c.close()
+	if t.StartTLS != "" {
+		if err := doStartTLS(c, t.StartTLS, t.ServerName); err != nil {
+			return false, err
+		}
+	}
+	opts := &HelloOpts{
+		Version:     version,
+		Ciphers:     cipherList,
+		ServerName:  t.ServerName,
+		SupVersions: supVersions,
+		SigAlgs:     []uint16{sigAlg},
+	}
+	if err := c.writeRaw(buildClientHello(opts)); err != nil {
+		return false, err
+	}
+	sh, err := readServerHello(c)
+	if err != nil {
+		return false, nil
+	}
+	if sh.isHRR {
+		return true, nil // negotiation proceeding => algorithm accepted
+	}
+	return true, nil
+}
+
 var errFatalAlert = errors.New("server sent fatal alert")
 
 // readServerHello reads records until it finds a ServerHello handshake message,

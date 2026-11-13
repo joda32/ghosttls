@@ -17,6 +17,9 @@ certificate) work end-to-end against real servers.
 | Cipherlist categories (NULL/anon/EXPORT/LOW/3DES/CBC/STRONG) | ✅ working |
 | Server cipher-order preference | ✅ working (≤1.2 + TLS1.3) |
 | Certificate analysis + trust vs 5 CA stores | ✅ working (direct TLS **and** STARTTLS; dual-cert ECDSA/RSA vhosts) |
+| Certificate breadth: Transparency/SCT, CA/B validation level (DV/OV/IV/EV), intermediate validity | ✅ working |
+| Server defaults: signature algorithms offered, session (ticket) resumption | ✅ working (active probes) |
+| DNS CAA records (`DNS_CAArecord`, climbs the domain tree) | ✅ working (pure-stdlib raw DNS, no deps) |
 | STARTTLS (smtp/imap/pop3/ftp/nntp/lmtp) | ✅ probing + cert retrieval |
 | Vulnerabilities: DROWN, POODLE, BEAST, Sweet32, FREAK, Logjam, RC4, Lucky13, CRIME | ✅ working |
 | Vulnerabilities: Heartbleed, CCS injection, TLS_FALLBACK_SCSV, secure renegotiation | ✅ working (active probes) |
@@ -30,6 +33,7 @@ certificate) work end-to-end against real servers.
 | Client simulation (`run_client_simulation`, 33 current clients from testssl's data) | ✅ working |
 | ALPN/HTTP2 + NPN (`run_alpn`/`run_npn`) | ✅ working |
 | Mass / parallel testing (`-file targets.txt`, bounded `-parallel`) | ✅ working |
+| All-IP / IPv6 scanning (`-ip all` scans every resolved A/AAAA address) | ✅ working |
 | Proxy (CONNECT), mTLS client certs | ✅ working (`-proxy`, `-cert`/`-key`) |
 | Per-host probe concurrency | ✅ working (`-serial` to disable) |
 | Output: terminal, testssl-compat flat/pretty JSON, CSV | ✅ working |
@@ -65,6 +69,7 @@ go build -o ghosttls ./cmd/ghosttls
 ./ghosttls -proxy 127.0.0.1:8080 example.com  # tunnel probes through an HTTP proxy
 ./ghosttls -cert client.pem -key client.key example.com   # mutual TLS
 ./ghosttls -serial example.com                # one check at a time (rate-limited hosts)
+./ghosttls -ip all example.com                # scan every resolved IP (A + AAAA)
 ```
 
 ## Layout
