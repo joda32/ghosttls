@@ -1,0 +1,15 @@
+# Build output
+/ghosttls
+*.exe
+
+# Test / scan output files
+*.log
+*.json
+*.csv
+!go.sum
+
+# Editor/OS
+.DS_Store
+
+# Generated knowledge-graph output (graphify)
+/graphify-out/
