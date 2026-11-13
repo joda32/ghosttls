@@ -146,17 +146,31 @@ func (s *Scanner) sigAlgsOffered(r *report.Result) {
 
 // sessionResumption performs two handshakes sharing a client session cache and
 // reports whether the server resumed the second (ticket-based resumption).
+//
+// The probe runs at TLS 1.2 whenever the server supports it: there the
+// NewSessionTicket is delivered inside the handshake flight, so crypto/tls has
+// it cached by the time Handshake() returns and the second connection resumes
+// deterministically. This mirrors testssl, which tests resumption over TLS 1.2.
+// Some TLS 1.3 servers (e.g. behind Cloudflare) only emit the 1.3 ticket lazily
+// after application data, which a passive probe cannot trigger — so a 1.3-only
+// server gets a best-effort drain and may under-report.
 func (s *Scanner) sessionResumption(r *report.Result) {
 	cfg := &tls.Config{
 		InsecureSkipVerify: true,
 		ServerName:         s.Target.ServerName,
 		ClientSessionCache: tls.NewLRUClientSessionCache(4),
 	}
+	drain := false
+	if s.supported[tlsx.VerTLS12] {
+		cfg.MaxVersion = tls.VersionTLS12
+	} else {
+		drain = true // TLS 1.3-only: try to pick up the post-handshake ticket
+	}
 	if s.clientCert != nil {
 		cfg.Certificates = []tls.Certificate{*s.clientCert}
 	}
 	// First handshake: populate the cache.
-	if !s.handshakeInto(cfg) {
+	if !s.primeSession(cfg, drain) {
 		return
 	}
 	// Second handshake: did it resume?
@@ -179,9 +193,10 @@ func (s *Scanner) sessionResumption(r *report.Result) {
 	}
 }
 
-// handshakeInto runs one crypto/tls handshake with cfg (populating its session
-// cache) and reports success.
-func (s *Scanner) handshakeInto(cfg *tls.Config) bool {
+// primeSession runs one crypto/tls handshake with cfg (populating its session
+// cache) and reports success. When drain is set it briefly reads afterwards so
+// crypto/tls processes a post-handshake NewSessionTicket (TLS 1.3).
+func (s *Scanner) primeSession(cfg *tls.Config, drain bool) bool {
 	raw, err := tlsx.DialSTARTTLS(s.Target)
 	if err != nil {
 		return false
@@ -191,6 +206,11 @@ func (s *Scanner) handshakeInto(cfg *tls.Config) bool {
 	conn := tls.Client(raw, cfg)
 	if err := conn.Handshake(); err != nil {
 		return false
+	}
+	if drain {
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var buf [512]byte
+		_, _ = conn.Read(buf[:])
 	}
 	conn.Close()
 	return true
