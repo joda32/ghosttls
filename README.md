@@ -1,5 +1,16 @@
 # ghosttls
 
+```
+        ▄███▄          ghosttls   v0.1.0
+     ▄█████████▄       pure-Go TLS/SSL server scanner
+   ▄█████████████▄     no openssl · zero dependencies
+   ███████████████
+   ███████ ███████     part of the ghostfoundry toolset
+   ██████   ██████
+   ███████████████
+   ███▀▀██▀▀██▀▀██
+```
+
 A pure-Go TLS/SSL server scanner — a from-scratch reimplementation of
 [testssl.sh](https://testssl.sh) as a single static binary with **no runtime
 dependency on `openssl`** and **no external Go modules**.

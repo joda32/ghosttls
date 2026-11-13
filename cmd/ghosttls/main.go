@@ -115,6 +115,12 @@ func main() {
 		os.Exit(2)
 	}
 
+	// Wordmark: terminal only (stderr), for native output. Machine formats
+	// (json/json-pretty/csv) stay clean so parsers aren't fed the banner.
+	if *format == "native" || *format == "" {
+		report.Banner(os.Stderr, report.ColorMode(*colorMode), "v0.1.0")
+	}
+
 	results := scanAll(targets, opts, *parallel)
 
 	if err := renderAll(os.Stdout, *format, report.ColorMode(*colorMode), threshold, results); err != nil {
