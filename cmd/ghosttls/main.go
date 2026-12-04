@@ -20,6 +20,10 @@ import (
 	"ghosttls/internal/tlsx"
 )
 
+// version is the ghosttls release version, stamped into the startup banner and
+// the pretty-JSON export banner.
+const version = "0.2.0"
+
 // scanOpts carries the enabled/disabled checks for a scan.
 type scanOpts struct {
 	starttls   string
@@ -120,7 +124,7 @@ func main() {
 	// Wordmark: terminal only (stderr), for native output. Machine formats
 	// (json/json-pretty/csv) stay clean so parsers aren't fed the banner.
 	if *format == "native" || *format == "" {
-		report.Banner(os.Stderr, report.ColorMode(*colorMode), "v0.1.0")
+		report.Banner(os.Stderr, report.ColorMode(*colorMode), "v"+version)
 	}
 
 	results := scanAll(targets, opts, *parallel)
@@ -380,7 +384,7 @@ func renderAll(w *os.File, format string, color report.ColorMode, threshold repo
 	case "json-pretty":
 		banner := report.PrettyBanner{
 			Invocation: strings.Join(os.Args, " "),
-			Version:    "ghosttls 0.1.0",
+			Version:    "ghosttls " + version,
 			StartTime:  fmt.Sprintf("%d", time.Now().Unix()),
 		}
 		return report.WritePrettyJSON(w, banner, results, report.ExportOpts{})

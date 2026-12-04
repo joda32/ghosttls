@@ -12,7 +12,7 @@
 #
 set -euo pipefail
 
-VERSION="${1:-${VERSION:-v0.1.0}}"
+VERSION="${1:-${VERSION:-v0.2.0}}"
 OUT="${OUT:-dist}"
 PKG="./cmd/ghosttls"
 NAME="ghosttls"
@@ -29,6 +29,7 @@ PLATFORMS=(
   "darwin/amd64"
   "darwin/arm64"
   "windows/amd64"
+  "windows/arm64"
 )
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
