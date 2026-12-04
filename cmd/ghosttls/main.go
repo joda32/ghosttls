@@ -37,6 +37,7 @@ type scanOpts struct {
 	noALPN     bool
 	noSim      bool
 	noCurves   bool
+	noPQ       bool
 	noGREASE   bool
 	noInject   bool
 	noDefaults bool
@@ -60,6 +61,7 @@ func main() {
 		noALPN      = flag.Bool("no-alpn", false, "skip ALPN/NPN detection")
 		noSim       = flag.Bool("no-clientsim", false, "skip client simulation")
 		noCurves    = flag.Bool("no-curves", false, "skip elliptic-curve enumeration")
+		noPQ        = flag.Bool("no-pq", false, "skip the post-quantum key-exchange check")
 		noGREASE    = flag.Bool("no-grease", false, "skip the GREASE (RFC 8701) tolerance check")
 		noInject    = flag.Bool("no-starttls-inject", false, "skip the STARTTLS command-injection check")
 		noDefaults  = flag.Bool("no-serverdefaults", false, "skip signature-algorithm enumeration, session resumption and CAA")
@@ -82,7 +84,7 @@ func main() {
 		proxy: *proxy, grease: *grease, serial: *serial, ipMode: *ipMode,
 		noCipher: *noCipher, noCert: *noCert, noVuln: *noVuln,
 		noHTTP: *noHTTP, noALPN: *noALPN, noSim: *noSim,
-		noCurves: *noCurves, noGREASE: *noGREASE, noInject: *noInject,
+		noCurves: *noCurves, noPQ: *noPQ, noGREASE: *noGREASE, noInject: *noInject,
 		noDefaults: *noDefaults, noRating: *noRating,
 	}
 	if *clientCert != "" || *clientKey != "" {
@@ -224,6 +226,7 @@ func scanIP(host, ip, port, serverName string, opts scanOpts) *report.Result {
 	runGroup(opts.serial,
 		cond(!opts.noCipher, func() { scanner.Cipherlists(result); scanner.ServerPreference(result) }),
 		cond(!opts.noCipher && !opts.noCurves, func() { scanner.Curves(result) }),
+		cond(!opts.noPQ, func() { scanner.PQKeyExchange(result) }),
 		cond(!opts.noVuln, func() { scanner.Vulnerabilities(result) }),
 		cond(!opts.noHTTP, func() { scanner.HTTP(result) }),
 		cond(!opts.noALPN, func() { scanner.ALPN(result) }),

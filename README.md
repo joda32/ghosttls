@@ -36,6 +36,7 @@ in testssl-compatible JSON/CSV.
 - **Active vulnerability probes**, not just cipher inference: Heartbleed, CCS
   injection, ROBOT, ticketbleed, Logjam DH parameters, secure/ client-initiated
   renegotiation, TLS_FALLBACK_SCSV, and more.
+- **Post-quantum aware.** Detects hybrid ML-KEM key exchange (X25519MLKEM768, RFC 10024) — the defence against "harvest now, decrypt later".
 - **Certificate depth.** Dual-certificate (ECDSA + RSA) vhosts, Certificate
   Transparency, CA/Browser-Forum validation level, intermediate validity, trust
   against Mozilla/Microsoft/Apple/Java/Linux stores.
@@ -148,6 +149,7 @@ accepted in place of a hostname.
 | `-no-alpn` | ALPN / NPN detection. |
 | `-no-clientsim` | Client simulation. |
 | `-no-curves` | Elliptic-curve enumeration. |
+| `-no-pq` | The post-quantum key-exchange check. |
 | `-no-grease` | The GREASE (RFC 8701) tolerance check. |
 | `-no-starttls-inject` | The STARTTLS command-injection check. |
 | `-no-serverdefaults` | Signature-algorithm enumeration, session resumption and DNS CAA. |
@@ -238,6 +240,13 @@ Findings carry one of these levels. `-severity` filters by the ranked ones:
   flags (`cookie_secure`, `cookie_httponly`).
 - **Client simulation** — what protocol and cipher a range of real clients
   (browsers, Java, OpenSSL, mobile) would negotiate, or "No connection".
+- **Post-quantum key exchange** (`PQ_key_exchange`) — whether the server offers
+  a hybrid ML-KEM group (RFC 10024): `X25519MLKEM768` (the IANA-recommended
+  hybrid), the SecP256r1/SecP384r1 variants, and the obsolete
+  `X25519Kyber768Draft00`. Detected over TLS 1.3 via the HelloRetryRequest the
+  server sends when offered the group with no key share — so no ML-KEM key
+  material is generated. Informational: it resists "harvest now, decrypt later"
+  but does not affect the grade.
 - **Rating** — the SSL-Labs grade (see below).
 
 ### The SSL-Labs rating
